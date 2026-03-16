@@ -2,129 +2,110 @@ const TelegramBot = require('node-telegram-bot-api');
 const axios = require('axios');
 const express = require('express');
 
-// =====================================================================
-// 1. WEB SUNUCUSU (Render.com ve UptimeRobot'un botu uyanık tutması için)
-// =====================================================================
 const app = express();
 app.get('/', (req, res) => res.send('🔥 Büyük Hırrolu Beytom Temp Mail Botu Fişek Gibi Aktif!'));
-app.listen(process.env.PORT || 3000, () => console.log('✅ Web sunucusu ayakta, bot dinlemede.'));
+app.listen(process.env.PORT || 3000, () => console.log('✅ Web sunucusu ayakta.'));
 
-// =====================================================================
-// 2. TELEGRAM BOT TOKEN AYARI
-// =====================================================================
-// Token'ını direkt buraya tanımladık
 const token = '8573699343:AAHKKbaN1cupQTPryS4mJ3L705tKnrN6kvw';
-
-// Botu başlatıyoruz
 const bot = new TelegramBot(token, { polling: true });
 
-// Kullanıcıların maillerini hafızada tutacağımız obje
-const userMails = {};
+// Kullanıcı verilerini (mail adresi ve güvenlik tokeni) tutacağımız obje
+const userAccounts = {};
 
-// =====================================================================
-// 3. /START KOMUTU VE ANA MENÜ
-// =====================================================================
+// Rastgele şifre ve isim üretici (Mail.tm altyapısı için gerekli)
+const generateRandomString = (length) => Math.random().toString(36).substring(2, 2 + length);
+
 bot.onText(/\/start/, (msg) => {
     const chatId = msg.chat.id;
-    const kullaniciAdi = msg.from.first_name || "Dostum";
-
-    const mesaj = `👋 Hoş geldin ${kullaniciAdi}!\n\n` +
-                  `🛡️ **Sınırsız ve Anonim Temp Mail Botuna Katıldın.**\n` +
-                  `Spam maillerden, reklam ordusundan ve gereksiz aboneliklerden kurtulma vakti!\n\n` +
-                  `👇 Yeni bir e-posta adresi oluşturmak için aşağıdaki butona tıkla.`;
-
-    // Şık butonlu menü
+    const mesaj = `👋 Hoş geldin!\n\n🛡️ **Sınırsız ve Anonim Temp Mail Botuna Katıldın.**\n👇 Yeni bir e-posta adresi oluşturmak için aşağıdaki butona tıkla.`;
     bot.sendMessage(chatId, mesaj, {
         parse_mode: "Markdown",
         reply_markup: {
-            inline_keyboard: [
-                [{ text: "📧 Yeni Mail Adresi Üret", callback_data: "mail_al" }],
-                [{ text: "ℹ️ Nasıl Kullanılır?", callback_data: "bilgi_ver" }]
-            ]
+            inline_keyboard: [[{ text: "📧 Yeni Mail Adresi Üret", callback_data: "mail_al" }]]
         }
     });
 });
 
-// =====================================================================
-// 4. BUTON TIKLAMALARINI YÖNETME 
-// =====================================================================
 bot.on('callback_query', async (query) => {
     const chatId = query.message.chat.id;
     const data = query.data;
 
-    // --- YENİ MAİL ALMA İŞLEMİ ---
     if (data === 'mail_al') {
         try {
-            const bekleMesaji = await bot.sendMessage(chatId, "⏳ Sistemden taze bir mail adresi çekiliyor...");
-            
-            const response = await axios.get('https://www.1secmail.com/api/v1/?action=genRandomMailbox&count=1');
-            const yeniMail = response.data[0];
-            
-            userMails[chatId] = yeniMail;
+            bot.answerCallbackQuery(query.id, { text: "⏳ Güvenli altyapıdan mail çekiliyor..." });
 
-            const mesaj = `✅ **Yeni Mail Adresin Başarıyla Oluşturuldu!**\n\n` +
-                          `👉 \`${yeniMail}\` 👈\n\n` +
-                          `*(Kopyalamak için adresin üzerine dokunman yeterli)*\n\n` +
-                          `Kayıt olacağın siteye bu maili gir. Site "onay kodu gönderdik" dediği an aşağıdaki butona basıp kutuyu kontrol et.`;
+            // 1. Güncel ve çalışan bir mail uzantısı (domain) çekiyoruz
+            const domainRes = await axios.get('https://api.mail.tm/domains');
+            const domain = domainRes.data['hydra:member'][0].domain;
 
-            bot.deleteMessage(chatId, bekleMesaji.message_id);
+            // 2. Arka planda o domain ile rastgele bir hesap oluşturuyoruz
+            const username = generateRandomString(10);
+            const password = generateRandomString(8);
+            const address = `${username}@${domain}`;
+
+            await axios.post('https://api.mail.tm/accounts', {
+                address: address,
+                password: password
+            });
+
+            // 3. O hesaba giriş yapıp güvenlik anahtarını (Token) alıyoruz
+            const tokenRes = await axios.post('https://api.mail.tm/token', {
+                address: address,
+                password: password
+            });
+            const jwtToken = tokenRes.data.token;
+
+            // Kullanıcının Telegram ID'si ile bu bilgileri eşleştiriyoruz
+            userAccounts[chatId] = { address, jwtToken };
+
+            const mesaj = `✅ **Yeni Mail Adresin Başarıyla Oluşturuldu!**\n\n👉 \`${address}\` 👈\n\nKayıt olacağın siteye bu maili gir ve ardından kutuyu kontrol et.`;
             bot.sendMessage(chatId, mesaj, {
                 parse_mode: "Markdown",
                 reply_markup: {
                     inline_keyboard: [
                         [{ text: "📥 Gelen Kutusunu Kontrol Et", callback_data: "kutu_kontrol" }],
-                        [{ text: "🗑️ Çöpe At & Yeni Al", callback_data: "mail_al" }]
+                        [{ text: "🗑️ Çöp & Yeni Al", callback_data: "mail_al" }]
                     ]
                 }
             });
         } catch (error) {
-            bot.sendMessage(chatId, "❌ Sunucuya bağlanırken bir sorun oluştu. Lütfen tekrar dene.");
+            console.log("Mail üretme hatası:", error.message);
+            bot.sendMessage(chatId, "❌ Mail üretirken hata oluştu. Lütfen tekrar dene.");
         }
     }
 
-    // --- GELEN KUTUSUNU KONTROL ETME İŞLEMİ ---
     if (data === 'kutu_kontrol') {
-        const aktifMail = userMails[chatId];
-        
-        if (!aktifMail) {
-            return bot.sendMessage(chatId, "⚠️ Hafızada sana ait bir mail bulamadım. Önce 'Yeni Mail Üret' butonuna basmalısın.");
-        }
-
-        const [login, domain] = aktifMail.split('@');
+        const account = userAccounts[chatId];
+        if (!account) return bot.sendMessage(chatId, "⚠️ Önce bir mail üretmelisin.");
 
         try {
-            const response = await axios.get(`https://www.1secmail.com/api/v1/?action=getMessages&login=${login}&domain=${domain}`);
-            const mesajlar = response.data;
+            // Güvenlik anahtarıyla gelen kutusuna bakıyoruz
+            const response = await axios.get('https://api.mail.tm/messages', {
+                headers: { Authorization: `Bearer ${account.jwtToken}` }
+            });
+            
+            const mesajlar = response.data['hydra:member'];
 
             if (mesajlar.length === 0) {
-                bot.answerCallbackQuery(query.id, { text: "📭 Henüz yeni mesaj yok. Birkaç saniye bekle ve tekrar tıkla...", show_alert: true });
+                bot.answerCallbackQuery(query.id, { text: "📭 Henüz mesaj yok. Bekle ve tekrar bas...", show_alert: true });
             } else {
+                // Mesaj varsa en son gelenin (ilk sıradakinin) detayını çekiyoruz
                 const msgId = mesajlar[0].id;
-                const detay = await axios.get(`https://www.1secmail.com/api/v1/?action=readMessage&login=${login}&domain=${domain}&id=${msgId}`);
+                const detayRes = await axios.get(`https://api.mail.tm/messages/${msgId}`, {
+                    headers: { Authorization: `Bearer ${account.jwtToken}` }
+                });
                 
-                const kimden = detay.data.from;
-                const konu = detay.data.subject;
-                const icerik = detay.data.textBody || "Bu mail sadece HTML içeriyor, düz metin bulunamadı.";
+                const detay = detayRes.data;
+                const kimden = detay.from.address;
+                const konu = detay.subject;
+                const icerik = detay.text || detay.intro || "Bu mesaj sadece HTML içeriyor.";
 
-                const sonMesaj = `📬 **YENİ MESAJ YAKALANDI!**\n\n` +
-                                 `👤 **Kimden:** \`${kimden}\`\n` +
-                                 `🏷️ **Konu:** ${konu}\n` +
-                                 `━━━━━━━━━━━━━━━━━━━━\n` +
-                                 `📝 **İçerik:**\n${icerik}\n` +
-                                 `━━━━━━━━━━━━━━━━━━━━`;
-                
+                const sonMesaj = `📬 **YENİ MESAJ YAKALANDI!**\n\n👤 **Kimden:** \`${kimden}\`\n🏷️ **Konu:** ${konu}\n📝 **İçerik:**\n${icerik}`;
                 bot.sendMessage(chatId, sonMesaj, { parse_mode: "Markdown" });
-                bot.answerCallbackQuery(query.id, { text: "Mesaj başarıyla çekildi!" });
             }
         } catch (error) {
-            bot.sendMessage(chatId, "❌ Gelen kutusu kontrol edilirken bir hata oluştu.");
+            console.log("Kutu kontrol hatası:", error.message);
+            bot.sendMessage(chatId, "❌ Gelen kutusu kontrolünde sunucu bazlı bir hata oluştu.");
         }
-    }
-
-    // --- BİLGİ VERME İŞLEMİ ---
-    if (data === 'bilgi_ver') {
-        const bilgiMesaji = `🤖 **Bu bot ne işe yarar?**\n\nİnternetteki sitelere kayıt olurken kendi şahsi mailinizi vermek istemediğinizde, bu bot size anında tek kullanımlık bir mail sağlar. Gelen onay kodlarını bot üzerinden saniyeler içinde okuyabilirsiniz.\n\nGüvenlidir, anonimdir ve sizi sonsuz spam reklam maillerinden korur!`;
-        bot.sendMessage(chatId, bilgiMesaji);
-        bot.answerCallbackQuery(query.id);
     }
 });
